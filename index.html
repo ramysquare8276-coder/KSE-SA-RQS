@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>نظام الموافقات الداخلية — سحابي</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Cairo', sans-serif; direction: rtl; background: #F0F4F8; }
+  ::-webkit-scrollbar { width: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 10px; }
+  select, input, textarea, button { font-family: 'Cairo', sans-serif; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes pulse { 0%,100% { opacity:1 } 50% { opacity:.5 } }
+  .fade-in { animation: fadeIn 0.3s ease; }
+  .syncing { animation: pulse 1.2s infinite; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+
+const { useState, useEffect, useCallback, useRef } = React;
+
+// ─── Storage API ──────────────────────────────────────────────────────────────
+// ─── Firebase Storage API ─────────────────────────────────────────────────────
+const FIREBASE_URL = "https://njoom-8331a-default-rtdb.firebaseio.com/system_data.json";
+
+async function cloudGet() {
+  try {
+    const res = await fetch(FIREBASE_URL);
+    const data = await res.json();
+    return data; 
+  } catch (e) {
+    console.error("خطأ في جلب البيانات من فيربايس:", e);
+    return null;
+  }
+}
+
+async function cloudSet(data) {
+  try {
+    const response = await fetch(FIREBASE_URL, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    return response.ok;
+  } catch (e) {
+    console.error("خطأ في حفظ البيانات في فيربايس:", e);
+    return false;
+  }
+}
+
+// ─── بيانات المستخدمين مع PIN ────────────────────────────────────────────────
+const USERS = {
+  emp1:    { name: "حسام أحمد الشافعي",  initials: "حش", dept: "العمليات",         color: "#3B82F6", pin: "1111", role: "employee" },
+  emp2:    { name: "أحمد نصر هلال",       initials: "أه", dept: "المبيعات",         color: "#06B6D4", pin: "2222", role: "employee" },
+  emp3:    { name: "السيد يحيى",           initials: "سي", dept: "التسويق",          color: "#8B5CF6", pin: "3333", role: "employee" },
+  emp4:    { name: "محمود عبد الباسط",    initials: "مع", dept: "المشتريات",        color: "#EC4899", pin: "4444", role: "employee" },
+  emp5:    { name: "ياسر رضا",             initials: "ير", dept: "تقنية المعلومات", color: "#F59E0B", pin: "5555", role: "employee" },
+  emp6:    { name: "محمد رمضان",           initials: "مر", dept: "الإدارة",          color: "#10B981", pin: "6666", role: "employee" },
+  manager: { name: "عبد الغفار بديع",     initials: "عب", dept: "الإدارة",          color: "#10B981", pin: "7777", role: "manager" },
+  gm:      { name: "رامي فؤاد",            initials: "رف", dept: "الرئاسة",          color: "#F59E0B", pin: "0000", role: "gm" },
+  hr:      { name: "فهد العنيزي",          initials: "فع", dept: "الموارد البشرية", color: "#8B5CF6", pin: "8811", role: "dept", deptId: "hr" },
+  finance: { name: "فهد العنيزي",          initials: "فع", dept: "المالية",          color: "#EC4899", pin: "8822", role: "dept", deptId: "finance" },
+  travel:  { name: "عبد الله",             initials: "عل", dept: "السفر",            color: "#06B6D4", pin: "8833", role: "dept", deptId: "travel" },
+};
+
+const REQ_TYPES = {
+  annual:  { label: "إجازة سنوية",  icon: "🌴", accent: "#10B981", bg: "#ECFDF5" },
+  sick:    { label: "إجازة مرضية",  icon: "🏥", accent: "#EF4444", bg: "#FEF2F2" },
+  advance: { label: "سلفة مالية",   icon: "💵", accent: "#F59E0B", bg: "#FFFBEB" },
+  custody: { label: "عهدة",          icon: "📦", accent: "#8B5CF6", bg: "#F5F3FF" },
+};
+
+const DEPTS = [
+  { id: "hr",      label: "الموارد البشرية",   icon: "🏢" },
+  { id: "finance", label: "الحسابات",           icon: "💰" },
+  { id: "travel",  label: "حجوزات السفر",       icon: "✈️" },
+  { id: "it",      label: "تقنية المعلومات",    icon: "💻" },
+  { id: "admin",   label: "الإدارة العامة",     icon: "📁" },
+  { id: "legal",   label: "الشؤون القانونية",   icon: "⚖️" },
+];
+
+const STATUS_MAP = {
+  manager_pending: { label: "بانتظار المدير المباشر", color: "#F59E0B", bg: "#FFFBEB" },
+  gm_pending:      { label: "بانتظار المدير العام",    color: "#3B82F6", bg: "#EFF6FF" },
+  approved:        { label: "موافق عليه",              color: "#10B981", bg: "#ECFDF5" },
+  rejected:        { label: "مرفوض",                   color: "#EF4444", bg: "#FEF2F2" },
+  forwarded:       { label: "محال للأقسام",            color: "#8B5CF6", bg: "#F5F3FF" },
+  dept_done:       { label: "تم التنفيذ",              color: "#10B981", bg: "#ECFDF5" },
+};
+
+function getRowColor(status) {
+  if (status === "manager_pending") return "#FFFBEB";
+  if (status === "gm_pending")      return "#EFF6FF";
+  if (status === "approved" || status === "dept_done") return "#ECFDF5";
+  if (status === "rejected")        return "#FEF2F2";
+  if (status === "forwarded")       return "#F5F3FF";
+  return "#FAFAFA";
+}
+
+// ─── مكونات مشتركة ────────────────────────────────────────────────────────────
+
+function Avatar({ initials, color, size = 36 }) {
+  return (
+    <div style={{
+      width: size, height: size, borderRadius: "50%",
+      background: color + "22", color, fontWeight: 700,
+      fontSize: size * 0.35, display: "flex", alignItems: "center", justifyContent: "center",
+      flexShrink: 0, border: `1.5px solid ${color}44`,
+    }}>{initials}</div>
+  );
+}
+
+function StatusBadge({ status }) {
+  const s = STATUS_MAP[status] || { label: status, color: "#6B7280", bg: "#F3F4F6" };
+  return (
+    <span style={{
+      fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 20,
+      color: s.color, background: s.bg, whiteSpace: "nowrap", border: `1px solid ${s.color}33`,
+    }}>{s.label}</span>
+  );
+}
+
+function Btn({ children, onClick, variant = "default", size = "md", style: s = {}, disabled = false }) {
+  const sizes = { sm: { fontSize: 12, padding: "5px 12px" }, md: { fontSize: 13, padding: "8px 18px" } };
+  const variants = {
+    default: { background: "#F9FAFB", color: "#374151", border: "1px solid #E5E7EB" },
+    primary: { background: "#3B82F6", color: "#fff", border: "none" },
+    success: { background: "#10B981", color: "#fff", border: "none" },
+    danger:  { background: "#EF4444", color: "#fff", border: "none" },
+    ghost:   { background: "transparent", color: "#6B7280", border: "1px solid #E5E7EB" },
+  };
+  return (
+    <button onClick={onClick} disabled={disabled} style={{
+      display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
+      borderRadius: 10, fontWeight: 700, cursor: disabled ? "not-allowed" : "pointer",
+      fontFamily: "'Cairo', sans-serif", transition: "opacity 0.15s", opacity: disabled ? 0.5 : 1,
+      ...sizes[size], ...variants[variant], ...s,
+    }}
+    onMouseEnter={e => !disabled && (e.currentTarget.style.opacity = "0.85")}
+    onMouseLeave={e => !disabled && (e.currentTarget.style.opacity = "1")}>
+      {children}
+    </button>
+  );
+}
+
+function Modal({ open, onClose, title, children, footer }) {
+  if (!open) return null;
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)",
+      display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000,
+      backdropFilter: "blur(3px)",
+    }} onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="fade-in" style={{
+        background: "#fff", borderRadius: 20, width: 540, maxHeight: "88vh",
+        overflow: "auto", boxShadow: "0 24px 80px rgba(0,0,0,0.22)", direction: "rtl",
+      }}>
+        <div style={{ padding: "20px 24px", borderBottom: "1px solid #F3F4F6", display: "flex", alignItems: "center", justifyContent: "space-between", background: "#FAFAFA", borderRadius: "20px 20px 0 0" }}>
+          <span style={{ fontSize: 15, fontWeight: 800, color: "#111827" }}>{title}</span>
+          <button onClick={onClose} style={{ background: "none", border: "none", fontSize: 20, color: "#9CA3AF", cursor: "pointer" }}>✕</button>
+        </div>
+        <div style={{ padding: 24 }}>{children}</div>
+        {footer && <div style={{ padding: "16px 24px", borderTop: "1px solid #F3F4F6", display: "flex", justifyContent: "flex-end", gap: 10 }}>{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+function Toast({ msg, visible }) {
+  if (!visible) return null;
+  return (
+    <div style={{
+      position: "fixed", bottom: 28, left: "50%", transform: "translateX(-50%)",
+      background: "#111827", color: "#fff", borderRadius: 12, padding: "12px 24px",
+      fontSize: 13, fontWeight: 600, zIndex: 2000, whiteSpace: "nowrap",
+      boxShadow: "0 8px 32px rgba(0,0,0,0.3)", direction: "rtl",
+    }}>{msg}</div>
+  );
+}
+
+// ─── شاشة تسجيل الدخول ────────────────────────────────────────────────────────
+
+function LoginScreen({ onLogin }) {
+  const [selectedUser, setSelectedUser] = useState(null);
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const employeeList = Object.entries(USERS).filter(([,u]) => u.role === "employee");
+  const managerList  = Object.entries(USERS).filter(([,u]) => u.role !== "employee");
+
+  function handlePinInput(digit) {
+    if (pin.length >= 4) return;
+    setPin(p => p + digit);
+    setError("");
+  }
+
+  function handleDelete() { setPin(p => p.slice(0,-1)); setError(""); }
+
+  async function handleLogin() {
+    if (!selectedUser) { setError("اختر المستخدم أولاً"); return; }
+    const user = USERS[selectedUser];
+    if (pin !== user.pin) { setError("رمز PIN خاطئ"); setPin(""); return; }
+    setLoading(true);
+    setTimeout(() => { setLoading(false); onLogin(selectedUser); }, 400);
+  }
+
+  useEffect(() => {
+    if (pin.length === 4 && selectedUser) handleLogin();
+  }, [pin]);
+
+  return (
+    <div style={{ minHeight: "100vh", background: "linear-gradient(135deg,#0F172A 0%,#1E293B 50%,#0F172A 100%)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <div className="fade-in" style={{ width: "100%", maxWidth: 480 }}>
+        {/* الشعار */}
+        <div style={{ textAlign: "center", marginBottom: 32 }}>
+          <div style={{ width: 64, height: 64, borderRadius: 18, background: "linear-gradient(135deg,#3B82F6,#2563EB)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 30, margin: "0 auto 14px", boxShadow: "0 0 40px #3B82F633" }}>◈</div>
+          <div style={{ color: "#fff", fontSize: 22, fontWeight: 900 }}>نظام الموافقات الداخلية</div>
+          <div style={{ color: "#475569", fontSize: 13, marginTop: 4 }}>☁️ سحابي — مشترك بين جميع الموظفين</div>
+        </div>
+
+        <div style={{ background: "#1E293B", borderRadius: 20, padding: 28, boxShadow: "0 24px 60px rgba(0,0,0,0.4)" }}>
+          
+          {!selectedUser ? (
+            <>
+              <div style={{ color: "#94A3B8", fontSize: 12, fontWeight: 700, marginBottom: 12, letterSpacing: "0.05em" }}>اختر حسابك</div>
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ color: "#64748B", fontSize: 11, fontWeight: 700, marginBottom: 8, padding: "4px 0" }}>الموظفون</div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  {employeeList.map(([id, u]) => (
+                    <div key={id} onClick={() => setSelectedUser(id)} style={{
+                      display: "flex", alignItems: "center", gap: 10, padding: "10px 12px",
+                      borderRadius: 12, cursor: "pointer", border: "1.5px solid #334155",
+                      background: "#0F172A", transition: "all 0.15s",
+                    }}
+                    onMouseEnter={e => { e.currentTarget.style.borderColor = u.color; e.currentTarget.style.background = u.color+"11"; }}
+                    onMouseLeave={e => { e.currentTarget.style.borderColor = "#334155"; e.currentTarget.style.background = "#0F172A"; }}>
+                      <Avatar initials={u.initials} color={u.color} size={28} />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ color: "#fff", fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{u.name.split(" ")[0]} {u.name.split(" ")[1]}</div>
+                        <div style={{ color: "#475569", fontSize: 10 }}>{u.dept}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div style={{ color: "#64748B", fontSize: 11, fontWeight: 700, marginBottom: 8 }}>الإدارة والأقسام</div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  {managerList.map(([id, u]) => (
+                    <div key={id} onClick={() => setSelectedUser(id)} style={{
+                      display: "flex", alignItems: "center", gap: 10, padding: "10px 12px",
+                      borderRadius: 12, cursor: "pointer", border: "1.5px solid #334155",
+                      background: "#0F172A", transition: "all 0.15s",
+                    }}
+                    onMouseEnter={e => { e.currentTarget.style.borderColor = u.color; e.currentTarget.style.background = u.color+"11"; }}
+                    onMouseLeave={e => { e.currentTarget.style.borderColor = "#334155"; e.currentTarget.style.background = "#0F172A"; }}>
+                      <Avatar initials={u.initials} color={u.color} size={28} />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ color: "#fff", fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{u.name}</div>
+                        <div style={{ color: u.color, fontSize: 10 }}>{u.role === "gm" ? "👑 مدير عام" : u.role === "manager" ? "👔 مدير مباشر" : "🏢 " + u.dept}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* بطاقة المستخدم المختار */}
+              <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderRadius: 14, background: "#0F172A", marginBottom: 24, border: `1.5px solid ${USERS[selectedUser].color}44` }}>
+                <Avatar initials={USERS[selectedUser].initials} color={USERS[selectedUser].color} size={40} />
+                <div>
+                  <div style={{ color: "#fff", fontSize: 14, fontWeight: 800 }}>{USERS[selectedUser].name}</div>
+                  <div style={{ color: "#475569", fontSize: 12 }}>{USERS[selectedUser].dept}</div>
+                </div>
+                <button onClick={() => { setSelectedUser(null); setPin(""); setError(""); }} style={{ marginRight: "auto", background: "none", border: "none", color: "#475569", cursor: "pointer", fontSize: 18 }}>←</button>
+              </div>
+
+              {/* مؤشر PIN */}
+              <div style={{ textAlign: "center", marginBottom: 20 }}>
+                <div style={{ color: "#94A3B8", fontSize: 12, fontWeight: 700, marginBottom: 14 }}>أدخل رمز PIN المكوّن من 4 أرقام</div>
+                <div style={{ display: "flex", gap: 12, justifyContent: "center" }}>
+                  {[0,1,2,3].map(i => (
+                    <div key={i} style={{
+                      width: 48, height: 48, borderRadius: 12,
+                      background: pin.length > i ? USERS[selectedUser].color : "#0F172A",
+                      border: `2px solid ${pin.length > i ? USERS[selectedUser].color : "#334155"}`,
+                      display: "flex", alignItems: "center", justifyContent: "center",
+                      fontSize: 22, color: "#fff", transition: "all 0.2s",
+                    }}>{pin.length > i ? "●" : ""}</div>
+                  ))}
+                </div>
+                {error && <div style={{ color: "#EF4444", fontSize: 12, marginTop: 10, fontWeight: 700 }}>⚠️ {error}</div>}
+              </div>
+
+              {/* لوحة الأرقام */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
+                {[1,2,3,4,5,6,7,8,9,"",0,"⌫"].map((d, i) => (
+                  <button key={i} onClick={() => d === "⌫" ? handleDelete() : d !== "" && handlePinInput(String(d))}
+                    disabled={d === ""}
+                    style={{
+                      height: 52, borderRadius: 12, border: "none",
+                      background: d === "⌫" ? "#334155" : d === "" ? "transparent" : "#0F172A",
+                      color: "#fff", fontSize: d === "⌫" ? 18 : 20, fontWeight: 700,
+                      cursor: d === "" ? "default" : "pointer", fontFamily: "'Cairo', sans-serif",
+                      border: d !== "" && d !== "⌫" ? "1.5px solid #334155" : "none",
+                      transition: "all 0.15s",
+                    }}
+                    onMouseEnter={e => d !== "" && (e.currentTarget.style.background = USERS[selectedUser].color+"33")}
+                    onMouseLeave={e => e.currentTarget.style.background = d === "⌫" ? "#334155" : d === "" ? "transparent" : "#0F172A"}
+                  >{d}</button>
+                ))}
+              </div>
+
+              {loading && (
+                <div style={{ textAlign: "center", marginTop: 16, color: "#3B82F6", fontSize: 13, fontWeight: 700 }}>
+                  جارٍ تسجيل الدخول... ☁️
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* تلميح PIN */}
+        <div style={{ marginTop: 16, padding: "12px 16px", borderRadius: 12, background: "#1E293B88", color: "#475569", fontSize: 11, textAlign: "center" }}>
+          💡 أرقام PIN للتجربة — موظفون: 1111→6666 · مدير مباشر: 7777 · مدير عام: 0000 · أقسام: 8811/8822/8833
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── تطبيق الموافقات الرئيسي ──────────────────────────────────────────────────
+
+function ApprovalSystem() {
+  const [currentUserId, setCurrentUserId] = useState(null);
+  const [activePage,    setActivePage]    = useState("dashboard");
+  const [requests,      setRequestsRaw]   = useState([]);
+  const [nextId,        setNextId]        = useState(1);
+  const [filter,        setFilter]        = useState("all");
+  const [selectedReq,   setSelectedReq]   = useState(null);
+  const [showNewReq,    setShowNewReq]    = useState(false);
+  const [showForward,   setShowForward]   = useState(false);
+  const [forwardReqId,  setForwardReqId]  = useState(null);
+  const [selectedDepts, setSelectedDepts] = useState([]);
+  const [toast,         setToast]         = useState({ visible: false, msg: "" });
+  const [syncing,       setSyncing]       = useState(false);
+  const [lastSync,      setLastSync]      = useState(null);
+  const [newReqForm,    setNewReqForm]    = useState({ type: "annual", from: "", to: "", amount: "", currency: "ريال سعودي", custodyItem: "", notes: "" });
+  const syncTimerRef = useRef(null);
+
+  // ─── تحميل البيانات من السحابة عند الدخول ─────────────────────────────────
+  async function loadFromCloud() {
+    setSyncing(true);
+    const data = await cloudGet();
+    if (data) {
+      setRequestsRaw(data.requests || []);
+      setNextId(data.nextId || 1);
+    }
+    setSyncing(false);
+    setLastSync(new Date());
+  }
+
+  // ─── حفظ البيانات للسحابة ─────────────────────────────────────────────────
+  async function saveToCloud(reqs, nid) {
+    setSyncing(true);
+    await cloudSet({ requests: reqs, nextId: nid, updatedAt: new Date().toISOString() });
+    setSyncing(false);
+    setLastSync(new Date());
+  }
+
+  // مزامنة تلقائية كل 10 ثوانٍ
+  useEffect(() => {
+    if (!currentUserId) return;
+    loadFromCloud();
+    syncTimerRef.current = setInterval(loadFromCloud, 10000);
+    return () => clearInterval(syncTimerRef.current);
+  }, [currentUserId]);
+
+  function setRequests(updater, nid) {
+    setRequestsRaw(prev => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      saveToCloud(next, nid !== undefined ? nid : nextId);
+      return next;
+    });
+  }
+
+  function showToast(msg) {
+    setToast({ visible: true, msg });
+    setTimeout(() => setToast({ visible: false, msg: "" }), 3500);
+  }
+
+  if (!currentUserId) {
+    return <LoginScreen onLogin={uid => { setCurrentUserId(uid); setActivePage(USERS[uid].role === "gm" ? "dashboard" : USERS[uid].role === "employee" ? "myreqs" : USERS[uid].role === "manager" ? "pending" : "dept"); }} />;
+  }
+
+  const user    = USERS[currentUserId];
+  const isGM   = user.role === "gm";
+  const isEmp  = user.role === "employee";
+  const isMgr  = user.role === "manager";
+  const isDept = user.role === "dept";
+
+  function getMyRequests() {
+    let list = requests.filter(r => r.employeeId === currentUserId);
+    if (filter === "pending")  return list.filter(r => r.status === "manager_pending" || r.status === "gm_pending");
+    if (filter === "approved") return list.filter(r => ["approved","forwarded","dept_done"].includes(r.status));
+    if (filter === "rejected") return list.filter(r => r.status === "rejected");
+    return list;
+  }
+
+  function submitRequest() {
+    const rt = REQ_TYPES[newReqForm.type];
+    let detail = "";
+    if (newReqForm.type === "annual" || newReqForm.type === "sick") detail = `${newReqForm.from} – ${newReqForm.to}`;
+    else if (newReqForm.type === "advance") detail = `${newReqForm.amount} ${newReqForm.currency}`;
+    else detail = newReqForm.custodyItem || "عهدة";
+    const id = "R" + String(nextId).padStart(3, "0");
+    const newNextId = nextId + 1;
+    setNextId(newNextId);
+    const newReq = {
+      id, type: newReqForm.type, title: rt.label, detail,
+      employee: user.name, employeeId: currentUserId, dept: user.dept,
+      status: "manager_pending", date: new Date().toISOString().slice(0,10),
+      notes: newReqForm.notes, forwardedTo: [],
+      createdAt: new Date().toISOString(),
+    };
+    setRequests(prev => [newReq, ...prev], newNextId);
+    setShowNewReq(false);
+    setNewReqForm({ type: "annual", from: "", to: "", amount: "", currency: "ريال سعودي", custodyItem: "", notes: "" });
+    showToast("✅ تم إرسال طلبك للمدير المباشر");
+  }
+
+  function approveByManager(id) {
+    setRequests(prev => prev.map(r => r.id === id ? { ...r, status: "gm_pending", managerApprovedAt: new Date().toISOString() } : r));
+    setSelectedReq(null);
+    showToast("✅ تمت الموافقة — وصل للمدير العام");
+  }
+
+  function rejectReq(id, reason = "بحاجة إلى وثائق إضافية") {
+    setRequests(prev => prev.map(r => r.id === id ? { ...r, status: "rejected", rejectReason: reason, rejectedAt: new Date().toISOString() } : r));
+    setSelectedReq(null);
+    showToast("❌ تم رفض الطلب");
+  }
+
+  function confirmForward() {
+    if (!selectedDepts.length) { showToast("⚠️ اختر قسماً واحداً على الأقل"); return; }
+    setRequests(prev => prev.map(r => r.id === forwardReqId ? { ...r, status: "forwarded", forwardedTo: selectedDepts, gmApprovedAt: new Date().toISOString() } : r));
+    setShowForward(false);
+    setSelectedReq(null);
+    showToast(`✅ موافق — أُحيل إلى ${selectedDepts.length} أقسام`);
+  }
+
+  function markDone(id) {
+    setRequests(prev => prev.map(r => r.id === id ? { ...r, status: "dept_done", doneAt: new Date().toISOString() } : r));
+    setSelectedReq(null);
+    showToast("✅ تم التنفيذ");
+  }
+
+  const pendingForManager = requests.filter(r => r.status === "manager_pending");
+  const pendingForGM      = requests.filter(r => r.status === "gm_pending");
+  const pendingForDept    = requests.filter(r => r.status === "forwarded" && r.forwardedTo?.includes(user.deptId));
+
+  // ─── عناصر الشريط الجانبي ────────────────────────────────────────────────
+  const navItems = [
+    ...(isGM  ? [{ id: "dashboard", icon: "◈",  label: "لوحة التحكم" }] : []),
+    ...(isEmp ? [{ id: "myreqs",    icon: "≡",  label: "طلباتي" }] : []),
+    ...(isMgr ? [{ id: "pending",   icon: "⏳", label: "بانتظار موافقتي", badge: pendingForManager.length }] : []),
+    ...(isGM  ? [{ id: "gm",       icon: "◆",  label: "إدارة الطلبات",  badge: pendingForGM.length }, { id: "allreqs", icon: "≡", label: "كل الطلبات" }] : []),
+    ...(isDept ? [{ id: "dept",     icon: "↗",  label: "المحالة إليّ",   badge: pendingForDept.length }] : []),
+  ];
+
+  // ─── تفاصيل الطلب ────────────────────────────────────────────────────────
+  function renderDetail() {
+    if (!selectedReq) return null;
+    const r = requests.find(x => x.id === selectedReq.id) || selectedReq;
+    const rt = REQ_TYPES[r.type];
+    const timeline = buildTimeline(r);
+    const actions = [];
+    if (isMgr && r.status === "manager_pending") {
+      actions.push(<Btn key="rej" variant="danger"  onClick={() => rejectReq(r.id)}>رفض</Btn>);
+      actions.push(<Btn key="app" variant="success" onClick={() => approveByManager(r.id)}>موافقة ← للمدير العام</Btn>);
+    } else if (isGM && r.status === "gm_pending") {
+      actions.push(<Btn key="rej" variant="danger"  onClick={() => rejectReq(r.id)}>رفض</Btn>);
+      actions.push(<Btn key="fwd" variant="success" onClick={() => { setSelectedReq(null); setForwardReqId(r.id); setSelectedDepts([]); setShowForward(true); }}>موافقة وتوجيه للأقسام</Btn>);
+    } else if (isDept && r.status === "forwarded" && r.forwardedTo?.includes(user.deptId)) {
+      actions.push(<Btn key="done" variant="success" onClick={() => markDone(r.id)}>تم التنفيذ ✓</Btn>);
+    }
+    return (
+      <Modal open={!!selectedReq} onClose={() => setSelectedReq(null)} title={`${rt.icon} ${r.title}`}
+        footer={<><Btn onClick={() => setSelectedReq(null)}>إغلاق</Btn>{actions}</>}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 20 }}>
+          <StatusBadge status={r.status} />
+          <span style={{ fontSize: 12, color: "#9CA3AF" }}>#{r.id}</span>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px 24px", marginBottom: 20 }}>
+          {[
+            ["الموظف", r.employee], ["القسم", r.dept], ["التفاصيل", r.detail], ["تاريخ التقديم", r.date],
+            ...(r.notes ? [["الملاحظات", r.notes]] : []),
+            ...(r.rejectReason ? [["سبب الرفض", r.rejectReason]] : []),
+            ...(r.forwardedTo?.length ? [["محال إلى", r.forwardedTo.map(d => DEPTS.find(x => x.id === d)?.label || d).join("، ")]] : []),
+          ].map(([k, v], i) => (
+            <div key={i} style={{ gridColumn: ["الملاحظات","سبب الرفض","محال إلى"].includes(k) ? "1/-1" : undefined }}>
+              <div style={{ fontSize: 11, color: "#9CA3AF", marginBottom: 3 }}>{k}</div>
+              <div style={{ fontSize: 13, color: k === "سبب الرفض" ? "#EF4444" : "#111827", fontWeight: 600 }}>{v}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{ fontSize: 12, color: "#9CA3AF", fontWeight: 700, marginBottom: 10 }}>سجل الطلب</div>
+        <div>{timeline}</div>
+      </Modal>
+    );
+  }
+
+  function buildTimeline(r) {
+    const items = [{ icon: "📝", title: `قدّم ${r.employee} الطلب`, date: r.date, color: "#3B82F6" }];
+    if (r.status === "rejected") items.push({ icon: "✕", title: "رُفض الطلب", sub: r.rejectReason, date: r.date, color: "#EF4444" });
+    else if (r.status !== "manager_pending") {
+      items.push({ icon: "✓", title: "وافق المدير المباشر", date: r.date, color: "#10B981" });
+      if (r.status === "gm_pending") items.push({ icon: "⏳", title: "بانتظار موافقة المدير العام", date: "قيد المراجعة", color: "#F59E0B" });
+      else if (["approved","forwarded","dept_done"].includes(r.status)) {
+        items.push({ icon: "✓", title: "وافق المدير العام", date: r.date, color: "#10B981" });
+        if (r.forwardedTo?.length) items.push({ icon: "↗", title: `أُحيل إلى: ${r.forwardedTo.map(d => DEPTS.find(x => x.id === d)?.label || d).join("، ")}`, date: r.date, color: "#8B5CF6" });
+        if (r.status === "dept_done") items.push({ icon: "✅", title: "تم التنفيذ من الأقسام", date: r.date, color: "#10B981" });
+      }
+    }
+    return items.map((item, i) => (
+      <div key={i} style={{ display: "flex", gap: 12, marginBottom: 12 }}>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+          <div style={{ width: 28, height: 28, borderRadius: "50%", background: item.color+"18", color: item.color, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, flexShrink: 0 }}>{item.icon}</div>
+          {i < items.length-1 && <div style={{ width: 1.5, flex: 1, background: "#F3F4F6", marginTop: 4 }} />}
+        </div>
+        <div style={{ paddingBottom: 8 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: "#111827" }}>{item.title}</div>
+          {item.sub && <div style={{ fontSize: 12, color: "#EF4444" }}>{item.sub}</div>}
+          <div style={{ fontSize: 11, color: "#9CA3AF" }}>{item.date}</div>
+        </div>
+      </div>
+    ));
+  }
+
+  function RequestItem({ req, onClick }) {
+    const rt = REQ_TYPES[req.type];
+    return (
+      <div onClick={() => onClick(req)} style={{
+        display: "flex", alignItems: "center", gap: 14, padding: "14px 16px", borderRadius: 14, cursor: "pointer",
+        border: `1px solid ${STATUS_MAP[req.status]?.color || "#E5E7EB"}33`,
+        background: getRowColor(req.status), transition: "all 0.15s", marginBottom: 8,
+      }}
+      onMouseEnter={e => { e.currentTarget.style.filter = "brightness(0.97)"; e.currentTarget.style.boxShadow = "0 3px 12px rgba(0,0,0,0.08)"; }}
+      onMouseLeave={e => { e.currentTarget.style.filter = "none"; e.currentTarget.style.boxShadow = "none"; }}>
+        <div style={{ width: 44, height: 44, borderRadius: 12, background: rt.bg, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22, flexShrink: 0 }}>{rt.icon}</div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: "#111827" }}>{req.title} — {req.employee}</div>
+          <div style={{ fontSize: 12, color: "#9CA3AF", marginTop: 2 }}>{req.detail} · {req.date}</div>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, flexShrink: 0 }}>
+          <StatusBadge status={req.status} />
+          <span style={{ fontSize: 11, color: "#D1D5DB" }}>#{req.id}</span>
+        </div>
+      </div>
+    );
+  }
+
+  function StatCard({ s }) {
+    return (
+      <div style={{ background: "#fff", borderRadius: 14, padding: "16px 18px", border: "1px solid #F3F4F6", boxShadow: "0 1px 4px rgba(0,0,0,0.04)", borderTop: `3px solid ${s.color}` }}>
+        <div style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 6 }}>{s.label}</div>
+        <div style={{ fontSize: 28, fontWeight: 900, color: s.color }}>{s.value}</div>
+        <div style={{ fontSize: 11, color: "#D1D5DB", marginTop: 2 }}>{s.sub}</div>
+      </div>
+    );
+  }
+
+  // ─── صفحات المحتوى ───────────────────────────────────────────────────────
+  function renderPage() {
+
+    if (activePage === "dashboard" && isGM) {
+      const gmStats = [
+        { label: "إجمالي الطلبات",         value: requests.length,                                                                                    sub: "كل الموظفين",    color: "#3B82F6" },
+        { label: "بانتظار المدير المباشر", value: pendingForManager.length,                                                                            sub: "لم تُراجع بعد", color: "#F59E0B" },
+        { label: "بانتظار موافقتك",        value: pendingForGM.length,                                                                                sub: "تحتاج قرارك",   color: "#EF4444" },
+        { label: "مكتملة ومُنجزة",         value: requests.filter(r => ["approved","forwarded","dept_done"].includes(r.status)).length, sub: "تمت الموافقة", color: "#10B981" },
+      ];
+      return (
+        <div className="fade-in">
+          <div style={{ marginBottom: 24, display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
+            <div>
+              <div style={{ fontSize: 22, fontWeight: 900, color: "#111827" }}>لوحة تحكم المدير العام</div>
+              <div style={{ fontSize: 14, color: "#9CA3AF", marginTop: 4 }}>مرحباً {user.name} — نظرة شاملة على كامل المنظومة</div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div className={syncing ? "syncing" : ""} style={{ fontSize: 12, color: syncing ? "#3B82F6" : "#10B981", fontWeight: 700 }}>
+                {syncing ? "⟳ جارٍ المزامنة..." : `☁️ آخر مزامنة: ${lastSync ? lastSync.toLocaleTimeString("ar") : "—"}`}
+              </div>
+              <button onClick={loadFromCloud} style={{ padding: "6px 12px", borderRadius: 10, background: "#EFF6FF", color: "#3B82F6", border: "1px solid #BFDBFE", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "Cairo" }}>↻ تحديث</button>
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14, marginBottom: 24 }}>
+            {gmStats.map((s, i) => <StatCard key={i} s={s} />)}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+            <div style={{ background: "#fff", borderRadius: 16, padding: 20, border: "1px solid #F3F4F6" }}>
+              <div style={{ fontSize: 14, fontWeight: 800, color: "#111827", marginBottom: 14 }}>طلبات كل موظف</div>
+              {Object.entries(USERS).filter(([,u]) => u.role === "employee").map(([id, u]) => {
+                const empReqs = requests.filter(r => r.employeeId === id);
+                const pending = empReqs.filter(r => ["manager_pending","gm_pending"].includes(r.status)).length;
+                const done    = empReqs.filter(r => ["approved","forwarded","dept_done"].includes(r.status)).length;
+                return (
+                  <div key={id} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+                    <Avatar initials={u.initials} color={u.color} size={32} />
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: "#111827" }}>{u.name}</div>
+                      <div style={{ fontSize: 11, color: "#9CA3AF" }}>{u.dept}</div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 20, background: "#FFFBEB", color: "#92400E", fontWeight: 700 }}>{pending} معلق</span>
+                      <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 20, background: "#ECFDF5", color: "#065F46", fontWeight: 700 }}>{done} منجز</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ background: "#fff", borderRadius: 16, padding: 20, border: "1px solid #F3F4F6" }}>
+              <div style={{ fontSize: 14, fontWeight: 800, color: "#111827", marginBottom: 14 }}>آخر الطلبات</div>
+              {requests.slice(0, 5).map(r => <RequestItem key={r.id} req={r} onClick={setSelectedReq} />)}
+              {requests.length === 0 && <div style={{ textAlign: "center", padding: 40, color: "#9CA3AF" }}>لا توجد طلبات بعد</div>}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (activePage === "myreqs" && isEmp) {
+      const list = getMyRequests();
+      const myAll = requests.filter(r => r.employeeId === currentUserId);
+      const empStats = [
+        { label: "إجمالي طلباتي", value: myAll.length, sub: "هذا الشهر", color: "#3B82F6" },
+        { label: "قيد المراجعة",  value: myAll.filter(r => ["manager_pending","gm_pending"].includes(r.status)).length, sub: "بانتظار موافقة", color: "#F59E0B" },
+        { label: "موافق عليها",   value: myAll.filter(r => ["approved","forwarded","dept_done"].includes(r.status)).length, sub: "مكتملة", color: "#10B981" },
+        { label: "مرفوضة",        value: myAll.filter(r => r.status === "rejected").length, sub: "تتطلب مراجعة", color: "#EF4444" },
+      ];
+      return (
+        <div className="fade-in">
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ fontSize: 22, fontWeight: 900, color: "#111827" }}>مرحباً، {user.name}</div>
+            <div style={{ fontSize: 14, color: "#9CA3AF", marginTop: 4 }}>هذه طلباتك فقط — خاصة بك</div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 20 }}>
+            {empStats.map((s, i) => <StatCard key={i} s={s} />)}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {[["all","الكل"],["pending","قيد المراجعة"],["approved","موافق عليها"],["rejected","مرفوضة"]].map(([k, v]) => (
+                <button key={k} onClick={() => setFilter(k)} style={{
+                  padding: "6px 16px", borderRadius: 20, fontSize: 12, fontWeight: 700, cursor: "pointer",
+                  border: filter === k ? "none" : "1px solid #E5E7EB",
+                  background: filter === k ? "#111827" : "transparent",
+                  color: filter === k ? "#fff" : "#6B7280", fontFamily: "'Cairo', sans-serif",
+                }}>{v}</button>
+              ))}
+            </div>
+            <Btn variant="primary" onClick={() => setShowNewReq(true)}>+ طلب جديد</Btn>
+          </div>
+          {list.length ? list.map(r => <RequestItem key={r.id} req={r} onClick={setSelectedReq} />) : <div style={{ textAlign: "center", padding: 60, color: "#9CA3AF" }}>لا توجد طلبات في هذه الفئة</div>}
+        </div>
+      );
+    }
+
+    if (activePage === "pending" && isMgr) return (
+      <div className="fade-in">
+        <div style={{ fontSize: 22, fontWeight: 900, color: "#111827", marginBottom: 6 }}>طلبات بانتظار موافقتي</div>
+        <div style={{ fontSize: 14, color: "#9CA3AF", marginBottom: 20 }}>كمدير مباشر — قرارك يحدد مسار الطلب</div>
+        {pendingForManager.length ? pendingForManager.map(r => <RequestItem key={r.id} req={r} onClick={setSelectedReq} />) : <div style={{ textAlign: "center", padding: 60, color: "#9CA3AF" }}>✅ لا توجد طلبات معلقة</div>}
+      </div>
+    );
+
+    if (activePage === "gm" && isGM) return (
+      <div className="fade-in">
+        <div style={{ fontSize: 22, fontWeight: 900, color: "#111827", marginBottom: 6 }}>طلبات تنتظر موافقتك</div>
+        <div style={{ fontSize: 14, color: "#9CA3AF", marginBottom: 20 }}>اعتمدها وحدد الأقسام المعنية</div>
+        {pendingForGM.length ? pendingForGM.map(r => <RequestItem key={r.id} req={r} onClick={setSelectedReq} />) : <div style={{ textAlign: "center", padding: 60, color: "#9CA3AF" }}>✅ لا توجد طلبات معلقة</div>}
+      </div>
+    );
+
+    if (activePage === "allreqs" && isGM) {
+      const [empFilter, setEmpFilter] = useState("all");
+      const filtered = empFilter === "all" ? requests : requests.filter(r => r.employeeId === empFilter);
+      return (
+        <div className="fade-in">
+          <div style={{ fontSize: 22, fontWeight: 900, color: "#111827", marginBottom: 6 }}>كل طلبات المنظومة</div>
+          <div style={{ fontSize: 14, color: "#9CA3AF", marginBottom: 16 }}>تصفح وتابع جميع طلبات الموظفين</div>
+          <div style={{ display: "flex", gap: 6, marginBottom: 16, flexWrap: "wrap" }}>
+            <button onClick={() => setEmpFilter("all")} style={{ padding: "5px 14px", borderRadius: 20, fontSize: 12, fontWeight: 700, cursor: "pointer", border: empFilter === "all" ? "none" : "1px solid #E5E7EB", background: empFilter === "all" ? "#111827" : "transparent", color: empFilter === "all" ? "#fff" : "#6B7280", fontFamily: "'Cairo', sans-serif" }}>الكل</button>
+            {Object.entries(USERS).filter(([,u]) => u.role === "employee").map(([id, u]) => (
+              <button key={id} onClick={() => setEmpFilter(id)} style={{ padding: "5px 14px", borderRadius: 20, fontSize: 12, fontWeight: 700, cursor: "pointer", border: empFilter === id ? "none" : "1px solid #E5E7EB", background: empFilter === id ? u.color : "transparent", color: empFilter === id ? "#fff" : "#6B7280", fontFamily: "'Cairo', sans-serif" }}>{u.name.split(" ")[0]}</button>
+            ))}
+          </div>
+          {filtered.length ? filtered.map(r => <RequestItem key={r.id} req={r} onClick={setSelectedReq} />) : <div style={{ textAlign: "center", padding: 60, color: "#9CA3AF" }}>لا توجد طلبات</div>}
+        </div>
+      );
+    }
+
+    if (activePage === "dept" && isDept) return (
+      <div className="fade-in">
+        <div style={{ fontSize: 22, fontWeight: 900, color: "#111827", marginBottom: 6 }}>المحالة إلى قسمي</div>
+        <div style={{ fontSize: 14, color: "#9CA3AF", marginBottom: 20 }}>اتخذ إجراءً لتنفيذ هذه الطلبات</div>
+        {pendingForDept.length ? pendingForDept.map(r => <RequestItem key={r.id} req={r} onClick={setSelectedReq} />) : <div style={{ textAlign: "center", padding: 60, color: "#9CA3AF" }}>لا توجد طلبات محالة لقسمك</div>}
+      </div>
+    );
+
+    return <div style={{ textAlign: "center", padding: 80, color: "#9CA3AF" }}><div style={{ fontSize: 48, marginBottom: 16 }}>🔒</div><div style={{ fontSize: 16, fontWeight: 700, color: "#374151" }}>ليس لديك صلاحية لهذه الصفحة</div></div>;
+  }
+
+  // ─── الرندر الرئيسي ───────────────────────────────────────────────────────
+  return (
+    <div style={{ display: "flex", height: "100vh", fontFamily: "'Cairo', sans-serif", direction: "rtl", background: "#F0F4F8", overflow: "hidden" }}>
+
+      {/* الشريط الجانبي */}
+      <div style={{ width: 230, background: "#0F172A", display: "flex", flexDirection: "column", flexShrink: 0, overflowY: "auto" }}>
+        <div style={{ padding: "22px 20px 14px", borderBottom: "1px solid #1E293B" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ width: 34, height: 34, borderRadius: 10, background: "linear-gradient(135deg,#3B82F6,#2563EB)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16, flexShrink: 0 }}>◈</div>
+            <div>
+              <div style={{ color: "#fff", fontSize: 13, fontWeight: 800 }}>نظام الموافقات</div>
+              <div style={{ color: "#475569", fontSize: 11 }}>☁️ سحابي</div>
+            </div>
+          </div>
+        </div>
+
+        {/* بطاقة المستخدم */}
+        <div style={{ padding: "14px 12px", borderBottom: "1px solid #1E293B" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 12, background: "#1E293B" }}>
+            <Avatar initials={user.initials} color={user.color} size={32} />
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ color: "#fff", fontSize: 12, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{user.name}</div>
+              <div style={{ color: "#64748B", fontSize: 11 }}>{user.role === "gm" ? "👑 مدير عام" : user.role === "manager" ? "👔 مدير مباشر" : user.role === "dept" ? "🏢 " + user.dept : "👤 موظف"}</div>
+            </div>
+          </div>
+          {/* مؤشر المزامنة */}
+          <div style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 6, padding: "6px 10px" }}>
+            <div className={syncing ? "syncing" : ""} style={{ width: 6, height: 6, borderRadius: "50%", background: syncing ? "#3B82F6" : "#10B981", flexShrink: 0 }} />
+            <span style={{ color: "#475569", fontSize: 10 }}>{syncing ? "جارٍ المزامنة..." : "متصل بالسحابة"}</span>
+          </div>
+        </div>
+
+        {/* قائمة التنقل */}
+        <nav style={{ flex: 1, padding: "10px 12px" }}>
+          <div style={{ fontSize: 10, color: "#334155", fontWeight: 800, letterSpacing: "0.08em", padding: "4px 8px", marginBottom: 4 }}>القائمة</div>
+          {navItems.map(item => (
+            <div key={item.id} onClick={() => setActivePage(item.id)} style={{
+              display: "flex", alignItems: "center", gap: 10, padding: "9px 10px", borderRadius: 10, cursor: "pointer", marginBottom: 2,
+              background: activePage === item.id ? "#3B82F6" : "transparent",
+              color: activePage === item.id ? "#fff" : "#94A3B8",
+              fontSize: 13, fontWeight: activePage === item.id ? 700 : 400, transition: "all 0.15s",
+            }}>
+              <span style={{ fontSize: 14 }}>{item.icon}</span>
+              <span style={{ flex: 1 }}>{item.label}</span>
+              {item.badge > 0 && <span style={{ background: "#EF4444", color: "#fff", fontSize: 10, padding: "1px 7px", borderRadius: 20, fontWeight: 800 }}>{item.badge}</span>}
+            </div>
+          ))}
+
+          {isEmp && (
+            <div style={{ marginTop: 16, padding: "10px 12px", borderRadius: 10, background: "#1E293B", color: "#64748B", fontSize: 11 }}>
+              🔒 يمكنك فقط رؤية طلباتك الخاصة
+            </div>
+          )}
+        </nav>
+
+        {/* زر تسجيل الخروج */}
+        <div style={{ padding: "12px", borderTop: "1px solid #1E293B" }}>
+          <button onClick={() => setCurrentUserId(null)} style={{
+            width: "100%", padding: "9px", borderRadius: 10, background: "#1E293B",
+            color: "#64748B", border: "none", fontSize: 12, fontWeight: 700,
+            cursor: "pointer", fontFamily: "'Cairo', sans-serif", display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+          }}
+          onMouseEnter={e => { e.currentTarget.style.background = "#334155"; e.currentTarget.style.color = "#fff"; }}
+          onMouseLeave={e => { e.currentTarget.style.background = "#1E293B"; e.currentTarget.style.color = "#64748B"; }}>
+            ← تسجيل الخروج
+          </button>
+        </div>
+      </div>
+
+      {/* المحتوى الرئيسي */}
+      <div style={{ flex: 1, overflowY: "auto" }}>
+        <div style={{ flex: 1, padding: "28px 32px 32px" }}>
+          {renderPage()}
+        </div>
+      </div>
+
+      {/* المودالات */}
+      {renderDetail()}
+
+      {/* مودال طلب جديد */}
+      <Modal open={showNewReq} onClose={() => setShowNewReq(false)} title="تقديم طلب جديد"
+        footer={<><Btn onClick={() => setShowNewReq(false)}>إلغاء</Btn><Btn variant="primary" onClick={submitRequest}>إرسال الطلب ←</Btn></>}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+          <div style={{ gridColumn: "1/-1" }}>
+            <div style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 4 }}>نوع الطلب</div>
+            <select value={newReqForm.type} onChange={e => setNewReqForm(f => ({ ...f, type: e.target.value }))} style={{ width: "100%", padding: "8px 12px", borderRadius: 10, border: "1px solid #E5E7EB", fontSize: 13, background: "#F9FAFB" }}>
+              {Object.entries(REQ_TYPES).map(([k, v]) => <option key={k} value={k}>{v.icon} {v.label}</option>)}
+            </select>
+          </div>
+          {(newReqForm.type === "annual" || newReqForm.type === "sick") && <>
+            <div><div style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 4 }}>من تاريخ</div><input type="date" value={newReqForm.from} onChange={e => setNewReqForm(f => ({ ...f, from: e.target.value }))} style={{ width: "100%", padding: "8px 12px", borderRadius: 10, border: "1px solid #E5E7EB", fontSize: 13 }} /></div>
+            <div><div style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 4 }}>إلى تاريخ</div><input type="date" value={newReqForm.to} onChange={e => setNewReqForm(f => ({ ...f, to: e.target.value }))} style={{ width: "100%", padding: "8px 12px", borderRadius: 10, border: "1px solid #E5E7EB", fontSize: 13 }} /></div>
+          </>}
+          {newReqForm.type === "advance" && <>
+            <div><div style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 4 }}>المبلغ</div><input type="number" value={newReqForm.amount} onChange={e => setNewReqForm(f => ({ ...f, amount: e.target.value }))} placeholder="0.00" style={{ width: "100%", padding: "8px 12px", borderRadius: 10, border: "1px solid #E5E7EB", fontSize: 13 }} /></div>
+            <div><div style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 4 }}>العملة</div><select value={newReqForm.currency} onChange={e => setNewReqForm(f => ({ ...f, currency: e.target.value }))} style={{ width: "100%", padding: "8px 12px", borderRadius: 10, border: "1px solid #E5E7EB", fontSize: 13 }}><option>ريال سعودي</option><option>دولار أمريكي</option><option>يورو</option></select></div>
+          </>}
+          {newReqForm.type === "custody" && <div style={{ gridColumn: "1/-1" }}><div style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 4 }}>اسم العهدة</div><input type="text" value={newReqForm.custodyItem} onChange={e => setNewReqForm(f => ({ ...f, custodyItem: e.target.value }))} placeholder="مثال: لابتوب، كاميرا..." style={{ width: "100%", padding: "8px 12px", borderRadius: 10, border: "1px solid #E5E7EB", fontSize: 13 }} /></div>}
+          <div style={{ gridColumn: "1/-1" }}>
+            <div style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 4 }}>ملاحظات</div>
+            <textarea value={newReqForm.notes} onChange={e => setNewReqForm(f => ({ ...f, notes: e.target.value }))} rows={3} style={{ width: "100%", padding: "8px 12px", borderRadius: 10, border: "1px solid #E5E7EB", fontSize: 13, resize: "vertical" }} />
+          </div>
+        </div>
+        <div style={{ marginTop: 12, padding: "10px 14px", borderRadius: 10, background: "#FFFBEB", color: "#92400E", fontSize: 12, display: "flex", gap: 8 }}>
+          <span>☁️</span> سيُحفظ الطلب فوراً في السحابة ويظهر للمدير المباشر
+        </div>
+      </Modal>
+
+      {/* مودال التوجيه */}
+      <Modal open={showForward} onClose={() => setShowForward(false)} title="توجيه الطلب للأقسام"
+        footer={<><Btn onClick={() => setShowForward(false)}>إلغاء</Btn><Btn variant="primary" onClick={confirmForward}>توجيه الطلب ←</Btn></>}>
+        <div style={{ fontSize: 13, color: "#6B7280", marginBottom: 16 }}>اختر الأقسام المعنية بتنفيذ هذا الطلب:</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, marginBottom: 16 }}>
+          {DEPTS.map(d => (
+            <div key={d.id} onClick={() => setSelectedDepts(prev => prev.includes(d.id) ? prev.filter(x => x !== d.id) : [...prev, d.id])}
+              style={{ padding: "14px 10px", borderRadius: 12, border: `1.5px solid ${selectedDepts.includes(d.id) ? "#3B82F6" : "#E5E7EB"}`, background: selectedDepts.includes(d.id) ? "#EFF6FF" : "#fff", cursor: "pointer", textAlign: "center", transition: "all 0.15s" }}>
+              <div style={{ fontSize: 22, marginBottom: 6 }}>{d.icon}</div>
+              <div style={{ fontSize: 12, fontWeight: 700, color: selectedDepts.includes(d.id) ? "#1D4ED8" : "#374151" }}>{d.label}</div>
+            </div>
+          ))}
+        </div>
+      </Modal>
+
+      <Toast msg={toast.msg} visible={toast.visible} />
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<ApprovalSystem />);
+</script>
+</body>
+</html>
